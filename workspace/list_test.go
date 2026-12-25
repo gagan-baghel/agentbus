@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/metrics"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -155,6 +156,9 @@ func TestListSkipsDotGitAtEveryDepth(t *testing.T) {
 	}
 }
 
+// The walk starts listWorkers() goroutines and no more, however many folders
+// it finds (#113). The metric is process-wide: allow runtime and test
+// goroutines as well as the workers.
 func TestListBoundsGoroutineCreation(t *testing.T) {
 	root := t.TempDir()
 	workers := max(4, runtime.GOMAXPROCS(0))
@@ -331,4 +335,50 @@ func TestListRefundsUnreadableDirectory(t *testing.T) {
 			t.Fatalf("listed %v, want %v", got, want)
 		}
 	})
+}
+
+// At limit files List lists them all; past them it says so, and never one
+// file past the limit however many workers read at once: the budget is one
+// shared count, not one allowance each. Folders do not count.
+func TestListStopsPastTheLimit(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"a/1", "a/2", "b/1", "b/2", "c/1"} {
+		write(t, filepath.Join(root, filepath.FromSlash(p)), "x")
+	}
+	if list, truncated, err := List(root, true, 5, nil); err != nil || truncated || len(list) != 8 {
+		t.Fatalf("List at the limit: %d entries, truncated %v, %v; want 8, not truncated", len(list), truncated, err)
+	}
+	if _, truncated, err := List(root, true, 4, nil); err != nil || !truncated {
+		t.Fatalf("List past the limit: truncated %v, %v; want truncated", truncated, err)
+	}
+	// At limit 0 a root of two files lists none: no worker may reserve a slot.
+	root = t.TempDir()
+	write(t, filepath.Join(root, "1"), "x")
+	write(t, filepath.Join(root, "2"), "x")
+	if list, truncated, err := List(root, true, 0, nil); err != nil || !truncated || countFiles(list) != 0 {
+		t.Fatalf("List past the limit in one folder: %d files, truncated %v, %v; want 0, truncated", countFiles(list), truncated, err)
+	}
+	// Parallel workers share one budget: at limit half the folders' files, of
+	// many one-file folders read at once, List lists exactly that many files,
+	// never one more per worker.
+	root = t.TempDir()
+	folders := 4 * listWorkers()
+	for i := range folders {
+		write(t, filepath.Join(root, strconv.Itoa(i), "f"), "x")
+	}
+	limit := folders/2 + 1
+	list, truncated, err := List(root, true, limit, nil)
+	if err != nil || !truncated || countFiles(list) != limit {
+		t.Fatalf("List past the limit: %d files, truncated %v, %v; want exactly %d", countFiles(list), truncated, err, limit)
+	}
+}
+
+func countFiles(list []Entry) int {
+	n := 0
+	for _, e := range list {
+		if !e.Info.IsDir() {
+			n++
+		}
+	}
+	return n
 }

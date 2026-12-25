@@ -94,6 +94,9 @@ func LeaveOf(paths []string) Leave {
 	return l
 }
 
+// listWorkers is how many folders List reads at once.
+func listWorkers() int { return max(4, runtime.GOMAXPROCS(0)) }
+
 // List finds every file and folder under root, in no set order, reading
 // several folders at once: a stat of each entry is most of a walk's cost,
 // and a disk answers several at once faster than one after another. A
@@ -294,6 +297,15 @@ func list(root string, skipGit bool, limit int, leave Leave, lstat func(*os.Root
 			}
 		}
 
+	// A fixed number of goroutines read the folders, never one per folder
+	// (#113), and all listWorkers() always start and run, so the bound is the
+	// one listWorkers() names. One shared slot budget (reserve) caps the files
+	// listed at limit across every worker, never one allowance each: the
+	// dispatcher keeps handing folders out even when the budget is spent, and a
+	// worker that cannot reserve a slot returns at once with full, so its next
+	// folder starts as just a read of results. When the budget is spent and
+	// no read is in flight nothing is left to list, and the loop ends.
+	for {
 		var send chan<- Entry
 		var dir Entry
 		if !truncated && len(full) == 0 && pending() {

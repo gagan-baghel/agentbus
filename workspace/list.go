@@ -94,6 +94,9 @@ func LeaveOf(paths []string) Leave {
 	return l
 }
 
+// listWorkers is how many folders List reads at once.
+func listWorkers() int { return max(4, runtime.GOMAXPROCS(0)) }
+
 // List finds every file and folder under root, in no set order, reading
 // several folders at once: a stat of each entry is most of a walk's cost,
 // and a disk answers several at once faster than one after another. A
@@ -251,7 +254,9 @@ func list(root string, skipGit bool, limit int, leave Leave, lstat func(*os.Root
 	jobs := make(chan Entry)
 	results := make(chan result)
 	var wg sync.WaitGroup
-	for range max(4, runtime.GOMAXPROCS(0)) {
+	// A fixed number of goroutines read the folders, never one per folder (#113).
+	// They share one slot budget, so limit holds across all of them.
+	for range listWorkers() {
 		wg.Go(func() {
 			for dir := range jobs {
 				results <- read(dir)

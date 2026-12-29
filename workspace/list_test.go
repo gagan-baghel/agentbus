@@ -161,7 +161,7 @@ func TestListSkipsDotGitAtEveryDepth(t *testing.T) {
 // goroutines as well as the workers.
 func TestListBoundsGoroutineCreation(t *testing.T) {
 	root := t.TempDir()
-	workers := max(4, runtime.GOMAXPROCS(0))
+	workers := listWorkers()
 	count := max(512, 2*workers+128)
 	for i := range count {
 		if err := os.Mkdir(filepath.Join(root, fmt.Sprint(i)), 0o755); err != nil {
